@@ -225,7 +225,7 @@ By default the build packs that folder into `dist/app.glucose.tgz`, with the fol
 | `heap_size_kib` | memory for the app heap, 1–512, default 128 |
 | `debug` | when true, shown only in developer mode, default false |
 
-Raise `heap_size_kib` if the app runs out of memory.
+Raise `heap_size_kib` if the app runs out of memory. Glucose uses 256: with the default 128, a few big glucose swings in a row ran it out of memory, and that rebooted the whole bar.
 
 ## Node version
 

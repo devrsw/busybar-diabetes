@@ -1,5 +1,5 @@
 import { device } from "@shared/device";
-import { render, type Node } from "@busy-app/busy-lib";
+import { registerFontMaps, render, type Node } from "@busy-app/busy-lib";
 import manifest from "./appmeta/manifest.json";
 import { loadConfig, type Config } from "./config";
 import { DexcomShare } from "./dexcom";
@@ -96,6 +96,10 @@ function main(): void {
     }
     drawing = true;
     try {
+      // busy-lib caches the size of every text it measures, up to 512 entries in each of three tables, and counting
+      // through values fills them with texts never shown again. Registering no fonts just empties them: a frame only
+      // measures a few texts. Running out of heap takes the whole bar down (see heap_size_kib in the manifest).
+      registerFontMaps({ fonts: {} });
       const elements = render(frame());
       const next = new Map<string, string>();
       const changed = [];

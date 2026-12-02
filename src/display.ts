@@ -65,7 +65,8 @@ export function readingFrame(
   if (minutes >= EXPIRED_MINUTES) {
     return row({ width: 72, height: 16, justify: "center", align: "center", gap: 4 }, [
       { type: "text", id: "value", text: "---", font: "extra_large", color: STALE },
-      { type: "text", id: "delta", text: ">1h", font: "large", color: WARN },
+      // Not "large" or "normal": they have no ">", and redrawing a missing glyph can reboot the bar.
+      { type: "text", id: "delta", text: ">1h", font: "bold", color: WARN },
     ]);
   }
 
