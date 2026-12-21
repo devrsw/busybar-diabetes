@@ -3,7 +3,7 @@ import { registerFontMaps, render, type Node } from "@busy-app/busy-lib";
 import manifest from "./appmeta/manifest.json";
 import { loadConfig, type Config } from "./config";
 import { DexcomShare } from "./dexcom";
-import { applyKnob, availableViews, rememberKnob, viewLabel } from "./controls";
+import { availableViews, clearSavedKnob, viewLabel, type View } from "./controls";
 import { chartFrame, CHART_MS, messageFrame, rangeColor, rangeOf, readingFrame, toastFrame, type Extras } from "./display";
 import { FRAME_MS, STILL, tweenAt, tweenFor, type Fx, type Tween } from "./motion";
 import { Nightscout } from "./nightscout";
@@ -30,8 +30,6 @@ const TOAST_MS = 1200;
 const DOTS_MS = 1500;
 /** A turn the other way this soon after the last step is contact bounce, not the user. */
 const BOUNCE_MS = 150;
-/** Knob choices are saved once the knob has been still this long: each save rewrites flash. */
-const KNOB_SAVE_MS = 3000;
 /** Settings changed on the bar show within this long, without waiting for the next glucose poll. */
 const SETTINGS_CHECK_MS = 30 * 1000;
 /** The progress line gains a pixel every 5 seconds. */
@@ -40,9 +38,12 @@ const TICK_MS = 5 * 1000;
 const report = (err: unknown) => console.error(`${APP}: ${err instanceof Error ? err.message : String(err)}`);
 
 function main(): void {
+  clearSavedKnob();
   let cfg: Config | null = null;
-  /** The settings as stored, before the knob's choices: what those choices are remembered against. */
+  /** The settings as stored, before the knob's choices. */
   let settings: Config | null = null;
+  /** What the knob picked. Kept until the app quits, or until the setting it overrides is changed. */
+  const knob: { displayMode?: View; units?: Config["units"] } = {};
   // Pressing the knob opens a chart of the last hour; history is only fetched while it is open.
   let chartOpen = false;
   let history: Reading[] = [];
@@ -52,7 +53,6 @@ function main(): void {
   // Just after switching views: the view's place in the list, shown on the bottom row.
   let viewDots: [number, number] | null = null;
   let dotsTimer: ReturnType<typeof setTimeout> | null = null;
-  let knobSaveTimer: ReturnType<typeof setTimeout> | null = null;
   // Dexcom is the glucose source when set up; Nightscout fills in when it isn't, fails or lags, and always supplies COB/IOB.
   let dexcom: DexcomShare | null = null;
   let dexcomKey = "";
@@ -66,6 +66,8 @@ function main(): void {
   let extras: Extras | null = null;
   let message = "Loading...";
   let failures = 0;
+  /** The last poll failed with the bar off Wi-Fi: until it is back, nothing outside is asked. */
+  let offline = false;
   let polling = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
@@ -181,16 +183,35 @@ function main(): void {
     }, ms);
   }
 
+  /** Whether the bar itself is off Wi-Fi. A local request, asked only after a failed poll; unknown counts as online. */
+  async function wifiDown(): Promise<boolean> {
+    try {
+      const { state } = await device.WifiStatusGet({ timeout: 5000 });
+      return state !== "connected";
+    } catch {
+      return false;
+    }
+  }
+
   async function poll(): Promise<void> {
     if (polling || stopped) return;
     polling = true;
+    // Off Wi-Fi, only the bar's own Wi-Fi status is checked, so the reading returns within RETRY_MS of Wi-Fi.
+    if (offline) {
+      offline = await wifiDown();
+      if (offline) {
+        polling = false;
+        schedule(RETRY_MS);
+        return;
+      }
+      failures = 0;
+    }
     let next = RETRY_MS;
     // Source failures are reported where they happen.
     let dexcomError: unknown = null;
     let nightscoutError: unknown = null;
     try {
-      settings = await loadConfig(APP);
-      cfg = withKnob(settings);
+      cfg = useSettings(await loadConfig(APP));
       const hasDexcom = !!cfg.username && !!cfg.password;
       const hasNightscout = !!cfg.nsUrl;
       if (!hasDexcom && !hasNightscout) {
@@ -290,8 +311,10 @@ function main(): void {
         if (err !== dexcomError && err !== nightscoutError) report(err);
         failures += 1;
         next = Math.min(RETRY_MS * Math.pow(2, failures - 1), MAX_BACKOFF_MS);
+        offline = await wifiDown();
+        if (offline) next = RETRY_MS;
         // Keep showing the last reading (it greys out as it ages); otherwise say why.
-        if (!latest) message = "No connection";
+        if (!latest) message = offline ? "No Wi-Fi" : "No connection";
       }
     } finally {
       polling = false;
@@ -309,10 +332,13 @@ function main(): void {
     if (latest) void draw().catch(report);
   }, TICK_MS);
 
-  /** The settings with the knob's choices on top. Choices not saved yet are only in memory: they win over what was stored. */
-  function withKnob(stored: Config): Config {
-    const unsaved = knobSaveTimer && cfg ? { displayMode: cfg.displayMode, units: cfg.units } : null;
-    return { ...applyKnob(stored), ...unsaved };
+  /** Takes freshly read settings, with the knob's choices on top. A setting changed since the knob overrode it wins. */
+  function useSettings(stored: Config): Config {
+    if (settings && stored.displayMode !== settings.displayMode) delete knob.displayMode;
+    if (settings && stored.units !== settings.units) delete knob.units;
+    settings = stored;
+    cfg = { ...stored, ...knob };
+    return cfg;
   }
 
   // Settings changed on the bar apply within SETTINGS_CHECK_MS. A changed login or URL needs a poll; the rest just a redraw.
@@ -325,10 +351,9 @@ function main(): void {
         const changed = JSON.stringify(stored) !== JSON.stringify(settings);
         const loginChanged = login(stored) !== login(settings!);
         const before = cfg?.displayMode;
-        settings = stored;
-        cfg = withKnob(stored);
+        useSettings(stored);
         if (loginChanged) return schedule(0);
-        if (cfg.displayMode !== before) fetchExtrasFor(cfg.displayMode);
+        if (cfg && cfg.displayMode !== before) fetchExtrasFor(cfg.displayMode);
         if (changed) void draw().catch(report);
       })
       .catch(report);
@@ -347,20 +372,6 @@ function main(): void {
     void draw().catch(report);
   }
 
-  /** Saves the knob's choices once it has been still for a moment, or right away when quitting. */
-  function saveKnob(now = false): void {
-    if (knobSaveTimer) clearTimeout(knobSaveTimer);
-    knobSaveTimer = null;
-    const save = () => {
-      knobSaveTimer = null;
-      if (!cfg || !settings) return;
-      rememberKnob("displayMode", cfg.displayMode, settings.displayMode);
-      rememberKnob("units", cfg.units, settings.units);
-    };
-    if (now) save();
-    else knobSaveTimer = setTimeout(save, KNOB_SAVE_MS);
-  }
-
   /** Turning the knob steps through the views (and leaves the chart). */
   function turn(delta: number): void {
     if (!cfg) return;
@@ -368,6 +379,7 @@ function main(): void {
     const views = availableViews(cfg);
     const at = Math.max(0, views.indexOf(cfg.displayMode));
     const next = (at + (delta > 0 ? 1 : -1) + views.length) % views.length;
+    knob.displayMode = views[next];
     cfg = { ...cfg, displayMode: views[next] };
     if (latest) {
       // The new view shows straight away; dots on the bottom row say where it is in the list.
@@ -383,7 +395,6 @@ function main(): void {
       // With no reading to show the view with, name it instead.
       showToast(viewLabel(views[next]), next, views.length);
     }
-    saveKnob();
     fetchExtrasFor(views[next]);
   }
 
@@ -412,9 +423,9 @@ function main(): void {
   /** Holding switches units. */
   function hold(): void {
     if (!cfg) return;
-    cfg = { ...cfg, units: cfg.units === "mmol" ? "mgdl" : "mmol" };
+    knob.units = cfg.units === "mmol" ? "mgdl" : "mmol";
+    cfg = { ...cfg, units: knob.units };
     showToast(cfg.units === "mmol" ? "mmol/L" : "mg/dL");
-    saveKnob();
   }
 
   /** When the knob (or Start) went down, to tell a press from a hold on release. */
@@ -451,7 +462,7 @@ function main(): void {
     if (animTimer) clearInterval(animTimer);
     if (pollTimer) clearTimeout(pollTimer);
     if (toastTimer) clearTimeout(toastTimer);
-    if (knobSaveTimer) saveKnob(true);
+    if (dotsTimer) clearTimeout(dotsTimer);
 
     // Not detached from inside the handler itself: with nothing else left the unbind stops the app on the spot, while this handler is still running.
     setTimeout(unbind, 0);

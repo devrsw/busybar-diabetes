@@ -63,7 +63,7 @@ Settings are re-read every 30 seconds, so changes take effect within half a minu
 | **Start** | Same as pressing (or holding) the knob |
 | **Back** | Quit |
 
-Apps can read their settings but not change them, so the view and units you pick with the knob are remembered on the bar separately. If you later change Display mode or Units in the settings, that change wins, and the knob's earlier choice is forgotten.
+The view and units you pick with the knob last until the app quits; every launch starts from Display mode and Units in the settings. Changing either setting while the app runs replaces the knob's choice straight away.
 
 ## Screen messages
 
@@ -75,7 +75,8 @@ Apps can read their settings but not change them, so the view and units you pick
 | `No data` | Logged in, but no readings (Dexcom: in the last 24 hours; is Share on?) |
 | `Set NS token` / `Bad NS token` | The Nightscout site refused the request: it needs a token, or the token is wrong |
 | `Bad NS URL` | Nothing that looks like Nightscout at that URL |
-| `No connection` | The source couldn't be reached; retries with backoff from 30 s up to 5 min |
+| `No Wi-Fi` | The bar itself is off Wi-Fi. The app checks only the bar's Wi-Fi every 30 s, and fetches again as soon as it is back |
+| `No connection` | The bar is on Wi-Fi but the source couldn't be reached; retries with backoff from 30 s up to 5 min |
 
 ## How it polls
 
@@ -105,7 +106,7 @@ npx -p node@24 npm run app:run -- --addr <bar-ip>
 | `src/nightscout.ts` | Nightscout client (entries API, optional access token) |
 | `src/display.ts` | Screen layout, range colors, trend arrow bitmaps and directions |
 | `src/motion.ts` | The value's count to a new reading |
-| `src/controls.ts` | Knob order of the views, and remembering knob choices |
+| `src/controls.ts` | Knob order of the views, and clearing knob choices saved by older versions |
 | `src/animations/` | Generated arrow loop animations |
 | `tools/make_arrow_anims.py` | Generates the arrow animations (`.anim`, the bar's native format) |
 | `tools/screenshot.py` | LED-style screenshots and animated captures from a bar |
